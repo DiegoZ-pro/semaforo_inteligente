@@ -3,53 +3,45 @@ import time
 import numpy as np
 from ultralytics import YOLO
 
-from configuracion import CARRILES, VIDEOS, TIEMPO_AMARILLO
+from configuracion import CARRILES, VIDEOS, TIEMPO_AMARILLO, TIEMPO_VERDE_BASE
 from controlador.pid import Controlador
 
-# BGR porque opencv no usa RGB normal >:(
-VRD = (0, 255, 0)       # verde
-AMR = (0, 255, 255)     # amarillo
-RJO = (0, 0, 255)       # rojo
-OFF = (50, 50, 50)      # luz apagada
+VRD = (0, 255, 0)
+AMR = (0, 255, 255)
+RJO = (0, 0, 255)
+OFF = (50, 50, 50)
 
-# estos son los autos y motos que queremos detectar
-# los camiones tambien cuentan porque ocupan mas espacio
 AUTOS = ["car", "truck", "bus", "motorcycle"]
 
 class Semaforo:
 
     def __init__(self):
-        # cargamos el modelo pequeño porque el grande es muy lento en mi pc
         self.modelo = YOLO("yolov8n.pt")
         self.pid = Controlador()
 
-        # todos empiezan en rojo hasta que el sistema calcule los tiempos
         self.estado = {
             "norte": "rojo",
-            "sur":"rojo",
-            "este":"rojo",
+            "sur": "rojo",
+            "este": "rojo",
             "oeste": "rojo"
         }
 
-        # aqui guardamos cuantos autos/peatones hay en cada carril
-        # esto lo usa el PID para calcular el tiempo verde
         self.cnt = {
             "norte": {"vehiculos": 0, "peatones": 0},
-            "sur":{"vehiculos": 0, "peatones": 0},
-            "este":{"vehiculos": 0, "peatones": 0},
-            "oeste":{"vehiculos": 0, "peatones": 0}
+            "sur": {"vehiculos": 0, "peatones": 0},
+            "este": {"vehiculos": 0, "peatones": 0},
+            "oeste": {"vehiculos": 0, "peatones": 0}
         }
 
-        # abrimos los 4 videos al mismo tiempo
         self.caps = {
             "norte": cv2.VideoCapture(VIDEOS["norte"]),
-            "sur":cv2.VideoCapture(VIDEOS["sur"]),
-            "este":cv2.VideoCapture(VIDEOS["este"]),
+            "sur": cv2.VideoCapture(VIDEOS["sur"]),
+            "este": cv2.VideoCapture(VIDEOS["este"]),
             "oeste": cv2.VideoCapture(VIDEOS["oeste"])
         }
 
-        # cuanto tiempo queda en el semaforo actual
         self.t_restante = {c: 0 for c in CARRILES}
+        self.ajuste = {c: 0 for c in CARRILES}
 
     def detectar_objetos(self, carril, frm):
         res = self.modelo(frm, verbose=False)
@@ -62,53 +54,75 @@ class Semaforo:
 
             if cls in AUTOS:
                 n_autos += 1
-                # cuadro verde para autos
-                cv2.rectangle(frm, (x1,y1), (x2,y2), VRD, 2)
-                cv2.putText(frm, cls, (x1, y1-5),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, VRD, 1)
+                cv2.rectangle(frm, (x1, y1), (x2, y2), VRD, 3)
+                cv2.putText(frm, cls, (x1, y1 - 8),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, VRD, 2)
 
             elif cls == "person":
                 n_personas += 1
-                # azul para personas porque sino se confunde con los autos
-                cv2.rectangle(frm, (x1,y1), (x2,y2), (255,0,0), 2)
-                cv2.putText(frm, "persona", (x1, y1-5),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255,0,0), 1)
+                cv2.rectangle(frm, (x1, y1), (x2, y2), (255, 0, 0), 3)
+                cv2.putText(frm, "persona", (x1, y1 - 8),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 0, 0), 2)
 
-        # guardamos el conteo para que el PID lo use despues
         self.cnt[carril]["vehiculos"] = n_autos
-        self.cnt[carril]["peatones"]= n_personas
+        self.cnt[carril]["peatones"] = n_personas
         return frm
 
     def poner_semaforo(self, frm, carril):
         est = self.estado[carril]
+        ajuste = self.ajuste[carril]
+        signo = "+" if ajuste >= 0 else ""
 
-        # dibujamos el semaforo en la esquina derecha
-        # rojo arriba, amarillo en medio, verde abajo (igual que en la vida real)
-        cv2.circle(frm, (590, 35),  14, RJO if est=="rojo" else OFF, -1)
-        cv2.circle(frm, (590, 70),  14, AMR if est=="amarillo" else OFF, -1)
-        cv2.circle(frm, (590, 105), 14, VRD if est=="verde"else OFF, -1)
+        # fondo panel info
+        cv2.rectangle(frm, (0, 0), (420, 320), (0, 0, 0), -1)
+        cv2.rectangle(frm, (0, 0), (420, 320), (80, 80, 80), 2)
 
-        cv2.putText(frm, carril.upper(), (8, 28),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255,255,255), 2)
-        cv2.putText(frm, f"autos:{self.cnt[carril]['vehiculos']}", (8, 55),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, VRD, 2)
-        cv2.putText(frm, f"personas:{self.cnt[carril]['peatones']}", (8, 78),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255,100,0), 2)
-        cv2.putText(frm, f"tiempo:{self.t_restante[carril]}s", (8, 101),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, AMR, 2)
+        # texto
+        cv2.putText(frm, carril.upper(), (10, 45),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255, 255, 255), 3)
+        cv2.putText(frm, f"Autos:    {self.cnt[carril]['vehiculos']}", (10, 95),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, VRD, 2)
+        cv2.putText(frm, f"Personas: {self.cnt[carril]['peatones']}", (10, 145),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, (255, 100, 0), 2)
+        cv2.putText(frm, f"Tiempo:   {self.t_restante[carril]}s", (10, 195),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, AMR, 2)
+        cv2.putText(frm, f"Base:     {TIEMPO_VERDE_BASE}s", (10, 245),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, (200, 200, 200), 2)
+        cv2.putText(frm, f"Extra:    {signo}{ajuste}s", (10, 295),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 200, 255), 2)
+
+        # semaforo
+        cv2.rectangle(frm, (550, 5), (640, 220), (20, 20, 20), -1)
+        cv2.rectangle(frm, (550, 5), (640, 220), (80, 80, 80), 2)
+
+        cv2.circle(frm, (595, 50),  35, RJO if est == "rojo"     else OFF, -1)
+        cv2.circle(frm, (595, 115), 35, AMR if est == "amarillo" else OFF, -1)
+        cv2.circle(frm, (595, 180), 35, VRD if est == "verde"    else OFF, -1)
+
+        if est == "rojo":
+            cv2.circle(frm, (595, 50),  35, (255, 255, 255), 2)
+        elif est == "amarillo":
+            cv2.circle(frm, (595, 115), 35, (255, 255, 255), 2)
+        elif est == "verde":
+            cv2.circle(frm, (595, 180), 35, (255, 255, 255), 2)
+
         return frm
 
     def get_frames(self):
         fms = {}
         for carril in CARRILES:
             if self.estado[carril] == "rojo":
-# congelamos el frame — los autos no avanzan en rojo
                 if hasattr(self, '_ultimo_frame') and carril in self._ultimo_frame:
                     frm = self._ultimo_frame[carril].copy()
                 else:
-                    _, frm = self.caps[carril].read()
+                    ok, frm = self.caps[carril].read()
+                    if not ok or frm is None:
+                        self.caps[carril].set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        ok, frm = self.caps[carril].read()
+                    if not hasattr(self, '_ultimo_frame'):
+                        self._ultimo_frame = {}
+                    self._ultimo_frame[carril] = frm.copy()
             else:
-# verde o amarillo — avanzamos el video
                 ok, frm = self.caps[carril].read()
                 if not ok:
                     self.caps[carril].set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -117,14 +131,13 @@ class Semaforo:
                     self._ultimo_frame = {}
                 self._ultimo_frame[carril] = frm.copy()
 
-            frm = self.detectar_objetos(carril, frm) 
+            frm = self.detectar_objetos(carril, frm)
             frm = self.poner_semaforo(frm, carril)
             frm = cv2.resize(frm, (640, 360))
             fms[carril] = frm
         return fms
 
     def mostrar(self, fms):
-        # ponemos norte y sur arriba, este y oeste abajo
         arriba = np.hstack([fms["norte"], fms["sur"]])
         abajo  = np.hstack([fms["este"], fms["oeste"]])
         cv2.imshow("Semaforo Inteligente", np.vstack([arriba, abajo]))
@@ -133,21 +146,24 @@ class Semaforo:
         print("iniciando sistema...")
 
         while True:
-            # el PID nos dice cuanto verde le toca a cada par segun los conteos
             fases = self.pid.ciclo(self.cnt)
 
             for fase in fases:
                 par = fase["par"]
                 tv = fase["tiempo_verde"]
-                c_vrd = fase["carriles"]       # carriles que se ponen en verde
-                c_rjo= ["este","oeste"] if par == "par_ns" else ["norte","sur"]
+                c_vrd = fase["carriles"]
+                c_rjo = ["este", "oeste"] if par == "par_ns" else ["norte", "sur"]
 
                 print(f"verde: {c_vrd} | rojo: {c_rjo} | {tv}s")
 
-                for c in c_vrd: self.estado[c]= "verde"
-                for c in c_rjo: self.estado[c] ="rojo"
+                for c in c_vrd:
+                    self.estado[c] = "verde"
+                    self.ajuste[c] = fase["ajuste"]   
+                for c in c_rjo:
+                    self.estado[c] = "rojo"
+                    self.ajuste[c] = 0
 
-                # fase verde: mostramos video hasta que se acabe el tiempo
+                # fase verde
                 t0 = time.time()
                 while time.time() - t0 < tv:
                     seg_left = int(tv - (time.time() - t0))
@@ -159,7 +175,7 @@ class Semaforo:
                         self.cerrar()
                         return
 
-                # fase amarillo: avisamos que va a cambiar
+                # fase amarillo
                 for c in c_vrd: self.estado[c] = "amarillo"
 
                 t1 = time.time()
